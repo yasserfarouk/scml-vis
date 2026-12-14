@@ -13,3 +13,11 @@ poetry.lock
 .venv/
 
 .DS_Store
+
+# local planning and AI agent files
+PLAN.md
+.claude/
+.agents/
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md

@@ -14,6 +14,17 @@ import os
 import sqlite3
 import pandas as pd
 from rich import print
+from rich.console import Console
+from rich.markdown import Markdown
+
+from scml_vis.logging_help import diagnose, guide_markdown
+
+
+def print_logging_help(folder) -> None:
+    """Explains why `folder` has no visualization data and how to log some."""
+    console = Console()
+    console.print(Markdown("**No data to visualize.** " + diagnose(folder).summary()))
+    console.print(Markdown(guide_markdown()))
 
 
 def read_dfs(dir_name, verbose=False):
@@ -135,12 +146,15 @@ def main():
 def show(folder: Path, max_worlds: int):
     # folder = Path(folder) if folder is not None else None
     if folder and not has_visdata(folder):
-        try:
-            compiler.main(folder, max_worlds)
-        except Exception as e:
-            print(
-                f"Failed to compile visualization data for {folder}:\nException: {str(e)}"
-            )
+        if not diagnose(folder).usable:
+            print_logging_help(folder)
+        else:
+            try:
+                compiler.main(folder, max_worlds)
+            except Exception as e:
+                print(
+                    f"Failed to compile visualization data for {folder}:\nException: {str(e)}"
+                )
     if folder:
         sys.argv = [
             "streamlit",
@@ -179,7 +193,12 @@ def show(folder: Path, max_worlds: int):
     "Useful when the logs are moved from where they were created",
 )
 def compile(folder: Path, max_worlds: int, ignore: str, pathmap: Optional[str] = None):
-    return compiler.main(folder, max_worlds, ignore=ignore, pathmap=pathmap)
+    if not diagnose(folder).usable:
+        print_logging_help(folder)
+        return
+    compiler.main(folder, max_worlds, ignore=ignore, pathmap=pathmap)
+    if not has_visdata(folder):
+        print_logging_help(folder)
 
 
 @main.command(help="Creates an SQLite dataset and explore it using Datasette")  # type: ignore

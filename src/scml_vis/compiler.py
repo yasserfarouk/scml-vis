@@ -4,6 +4,7 @@ import math
 import json
 import re
 import sys
+import traceback
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
@@ -67,18 +68,84 @@ MAXWORLDS = float("inf")
 PATHMAP = dict()
 
 
+def table_candidates(name: str) -> list[str]:
+    """File names a table logged as `name` (e.g. stats.csv) may have.
+
+    negmas >= 0.18 saves tables as parquet by default and may name them
+    stats.parquet, stats.csv.parquet or stats.csv.gz instead of stats.csv.
+    """
+    if not name.endswith(".csv"):
+        return [name]
+    stem = name[: -len(".csv")]
+    return [name, f"{stem}.parquet", f"{name}.parquet", f"{name}.gz", f"{stem}.csv.gz"]
+
+
+def table_path(folder: Path, name: str) -> Optional[Path]:
+    """Returns the existing non-empty file holding table `name` in folder, if any."""
+    for n in table_candidates(name):
+        if nonzero(folder / n):
+            return folder / n
+    return None
+
+
+def has_table(folder: Path, name: str) -> bool:
+    return table_path(folder, name) is not None
+
+
+def read_table(folder: Path, name: str, index_col=None) -> pd.DataFrame:
+    """Reads table `name` from folder whatever format (csv, csv.gz, parquet) it was saved in."""
+    path = table_path(folder, name)
+    if path is None:
+        raise FileNotFoundError(folder / name)
+    if path.name.endswith(".parquet"):
+        df = pd.read_parquet(path)
+        if index_col is not None and len(df.columns):
+            first = df.columns[0]
+            if str(first) in ("", "index", "Unnamed: 0", "__index_level_0__"):
+                df = df.set_index(first)
+                df.index.name = None
+        return df
+    return pd.read_csv(path, index_col=index_col)
+
+
 def has_logs(folder: Path, check_tournament=True, check_world=True) -> bool:
     if check_world:
         for f in WORLD_REQUIRED:
-            if not (folder / f).exists():
+            if not has_table(folder, f):
                 return False
         return True
     if check_tournament:
         for f in TOURNAMENT_REQUIRED:
-            if not (folder / f).exists():
+            if not has_table(folder, f):
                 return False
         return True
     return True
+
+
+def shorten_type_name(name):
+    """Shortens a fully qualified agent type to package.Class.
+
+    Agents from scml-agents keep their competition year, track and team
+    (e.g. ``scml_agents.scml2024.oneshot.team_99.agent.MyAgent`` becomes
+    ``scml_agents.scml2024.oneshot.team_99.MyAgent``),
+    because different teams/years often reuse the same class name.
+    """
+    if not isinstance(name, str):
+        return name
+    # wrapped agents are logged as "AdapterType:WrappedType"; keep the wrapped one
+    name = name.split(":")[-1]
+    parts = name.split(".")
+    if len(parts) < 2:
+        return name
+    if parts[0] == "scml_agents" and len(parts) > 2:
+        kept = [parts[0], parts[1]]
+        rest = parts[2:-1]
+        if rest and rest[0] in ("oneshot", "standard", "collusion", "std"):
+            kept.append(rest.pop(0))
+        if rest:
+            kept.append(rest[0])  # team package
+        return ".".join(kept + [parts[-1]])
+    return parts[0] + "." + parts[-1]
 
 
 def adjust_type_names(df):
@@ -88,7 +155,7 @@ def adjust_type_names(df):
         if not c.endswith("type"):
             continue
         try:
-            df[c] = df[c].str.split(".").str[0] + "." + df[c].str.split(".").str[-1]
+            df[c] = df[c].apply(shorten_type_name)
         except Exception:
             pass
     return df
@@ -113,21 +180,22 @@ def nonzero(f):
 
 
 def get_folders(base_folder, main_file, required, ignore=None):
-    return [
+    parents = {
         _.parent
-        for _ in base_folder.glob(f"**/{main_file}")
-        if (not ignore or not re.match(ignore, _.name))
-        and all(nonzero(f) for f in [_.parent / n for n in required])
-    ]
+        for candidate in table_candidates(main_file)
+        for _ in base_folder.glob(f"**/{candidate}")
+        if not ignore or not re.match(ignore, _.name)
+    }
+    return sorted(_ for _ in parents if all(has_table(_, n) for n in required))
 
 
 def is_tournament(base_folder):
     print(base_folder)
-    return all(nonzero(f) for f in [base_folder / n for n in TOURNAMENT_REQUIRED])
+    return all(has_table(base_folder, n) for n in TOURNAMENT_REQUIRED)
 
 
 def is_world(base_folder):
-    return all(nonzero(f) for f in [base_folder / n for n in WORLD_REQUIRED])
+    return all(has_table(base_folder, n) for n in WORLD_REQUIRED)
 
 
 def get_torunaments(base_folder, ignore=None):
@@ -202,7 +270,7 @@ def parse_tournament(
     assigned_configs = json.load(open(path / ASSIGNED_CONFIGS_FILE))
     if not assigned_configs:
         return None, None, None, None
-    scores = pd.read_csv(path / SCORES_FILE).to_dict("records")  # typing: none
+    scores = read_table(path, SCORES_FILE).to_dict("records")  # typing: none
     if not scores:
         return None, None, None, None
     worlds = []
@@ -253,7 +321,7 @@ def parse_tournament(
 
 
 def parse_world(path, tname, wname, nsteps, agents, w_indx, base_indx):
-    stats = pd.read_csv(path / STATS_FILE, index_col=0)
+    stats = read_table(path, STATS_FILE, index_col=0)
     # try:
     #     winfo = json.load(open(path / INFO_FILE))
     # except:
@@ -267,11 +335,11 @@ def parse_world(path, tname, wname, nsteps, agents, w_indx, base_indx):
             elif k in scored_agents:
                 a, b = (
                     stats[f"score_{k}"].values[-1],
-                    float(agents.loc[agents["name"] == k, "final_score"].values),
+                    float(agents.loc[agents["name"] == k, "final_score"].values[0]),
                 )
                 assert a == b
                 v["final_score"] = float(
-                    agents.loc[agents["name"] == k, "final_score"].values
+                    agents.loc[agents["name"] == k, "final_score"].values[0]
                 )
             else:
                 v["final_score"] = stats[f"score_{k}"].values[-1]
@@ -364,11 +432,11 @@ def parse_world(path, tname, wname, nsteps, agents, w_indx, base_indx):
         ],
     )
     for cname in CONTRACTS_FILE:
-        if nonzero(path / cname):
-            contracts = pd.read_csv(path / cname, index_col=0)
+        if has_table(path, cname):
+            contracts = read_table(path, cname, index_col=0)
             break
-    if nonzero(path / NEGOTIATIONS_FILE):
-        negotiations = pd.read_csv(path / NEGOTIATIONS_FILE, index_col=0)
+    if has_table(path, NEGOTIATIONS_FILE):
+        negotiations = read_table(path, NEGOTIATIONS_FILE, index_col=0)
         negotiations = negotiations.loc[
             :,
             [
@@ -676,8 +744,8 @@ def parse_world(path, tname, wname, nsteps, agents, w_indx, base_indx):
 
     # contract_stats.drop_duplicates(inplace=True, subset=["buyer", "seller", "step"])
 
-    if nonzero(path / BREACHES_FILE):
-        breaches = pd.read_csv(path / BREACHES_FILE, index_col=0)
+    if has_table(path, BREACHES_FILE):
+        breaches = read_table(path, BREACHES_FILE, index_col=0)
     else:
         breaches = pd.DataFrame(
             data=[],
@@ -819,7 +887,7 @@ def parse_world(path, tname, wname, nsteps, agents, w_indx, base_indx):
 
 def get_basic_world_info(path, tname, gname, cname, printer=print):
     try:
-        stats = pd.read_csv(path / STATS_FILE, index_col=0).to_dict("list")
+        stats = read_table(path, STATS_FILE, index_col=0).to_dict("list")
         adata = json.load(open(path / AGENTS_JSON_FILE))
         winfo = json.load(open(path / INFO_FILE))
     except:
@@ -903,7 +971,12 @@ def get_data(base_folder, ignore: Optional[str] = None, printer=print):
         paths = [None]
     else:
         paths = get_torunaments(base_folder, ignore)
-        paths += get_worlds(base_folder, ignore)
+        # worlds inside a tournament are parsed with it, not as stand-alone worlds
+        paths += [
+            w
+            for w in get_worlds(base_folder, ignore)
+            if not any(w.is_relative_to(t) for t in paths)
+        ]
         # raise ValueError(f"Folder {str(base_folder)} contains neither tournament nor world logs")
     none_tournament = dict(id="none", path=base_folder.parent, name="none")
     none_group = dict(id="none")
@@ -923,9 +996,7 @@ def get_data(base_folder, ignore: Optional[str] = None, printer=print):
                 if not none_added:
                     tournaments.append(none_tournament)
                     none_added = True
-                w, a = get_basic_world_info(
-                    base_folder, "none", "none", "none", printer=printer
-                )
+                w, a = get_basic_world_info(t, "none", "none", "none", printer=printer)
                 g = [{k: v for k, v in none_group.items()}]
                 con = [{k: v for k, v in none_config.items()}]
                 tname = "none"
@@ -966,6 +1037,7 @@ def get_data(base_folder, ignore: Optional[str] = None, printer=print):
                 )
             except:
                 printer(f"\tParse Error {world['name']}", flush=True)
+                traceback.print_exc()
                 continue
             print(f"\tWorld {world['name']} [{j} of {len(w)}]", flush=True)
             if ag is not None and len(ag):
@@ -1062,7 +1134,8 @@ def main(
     if max_worlds is None:
         max_worlds = float("inf")
     dst_folder = folder / VISDATA_FOLDER
-    if dst_folder.exists():
+    # an empty _visdata (left by a compile that found nothing) can be reused
+    if dst_folder.exists() and any(dst_folder.glob("*.csv")):
         raise ValueError(
             f"Destiantion folder {dst_folder} exists. Delete it if you want to recompile visualization data"
         )

@@ -579,7 +579,7 @@ def plot_network(
             color=node_w,
             size=30,
             colorbar=dict(
-                thickness=12, title=color_title, xanchor="left", titleside="right"
+                thickness=12, title=dict(text=color_title, side="right"), xanchor="left"
             )
             if color_title
             else None,
@@ -597,7 +597,7 @@ def plot_network(
         data=edge_traces + [node_trace],
         layout=go.Layout(
             title=title,
-            titlefont_size=16,
+            title_font_size=16,
             showlegend=False,
             hovermode="closest",
             margin=dict(b=20, l=5, r=5, t=40),

@@ -14,10 +14,18 @@ import plotly.graph_objects as go
 import streamlit as st
 from negmas.helpers import unique_name
 from pandas.api.types import is_numeric_dtype
-from plotly.validators.scatter.marker import SymbolValidator
 
 import scml_vis.compiler as compiler
 from scml_vis.compiler import VISDATA_FOLDER
+from scml_vis.logging_help import (
+    CLI_EXAMPLE,
+    LOG_LEVELS_MD,
+    PYTHON_EXAMPLE,
+    SECTION_TABLES,
+    LogDiagnosis,
+    diagnose,
+    missing_visdata_tables,
+)
 from scml_vis.utils import (
     add_selector,
     add_stats_display,
@@ -31,7 +39,8 @@ from scml_vis.utils import (
 __all__ = ["main"]
 
 
-MARKERS = SymbolValidator().values[2::3]
+# plotly>=6 removed plotly.validators.scatter; get the symbol names from the Marker object
+MARKERS = go.scatter.Marker()._get_validator("symbol").values[2::3]
 MARKERS = [
     _ for _ in MARKERS if not any(_.startswith(x) for x in ("star", "circle", "square"))
 ]
@@ -47,8 +56,44 @@ BASE_FOLDERS = [
 ]
 
 
+def has_tables(visdata: Path) -> bool:
+    """True if the compiled visualization folder holds at least one table."""
+    return visdata.exists() and any(visdata.glob("*.csv"))
+
+
+def show_logging_help(expanded: bool = True):
+    """Explains how to run SCML so that it logs data this app can show."""
+    with st.expander(
+        "How to log data the visualizer can show",
+        expanded=expanded,
+        icon=":material/help:",
+    ):
+        python_tab, cli_tab, levels_tab = st.tabs(
+            ["Worlds created in Python", "The scml command", "Logging settings and levels"]
+        )
+        with python_tab:
+            st.markdown(
+                "Pass `log_folder` and `log_stats_every=1` when you create the world. "
+                "Any agent from `scml-agents` can be used."
+            )
+            st.code(PYTHON_EXAMPLE, language="python")
+        with cli_tab:
+            st.markdown(
+                "Worlds and tournaments run with the `scml` command always save the data "
+                "the visualizer needs, in both `--compact` and `--debug` modes."
+            )
+            st.code(CLI_EXAMPLE, language="bash")
+        with levels_tab:
+            st.markdown(LOG_LEVELS_MD)
+
+
+def show_no_data(diagnosis: LogDiagnosis, title: str = "No data to visualize"):
+    st.warning(diagnosis.summary(), title=title, icon=":material/warning:")
+    show_logging_help(expanded=True)
+
+
 def main(folder: Path):
-    st.set_page_config(layout="wide")
+    st.set_page_config(page_title="SCML visualizer", layout="wide")
     if folder is None:
         add_base = st.sidebar.checkbox("Add Default paths", True)
         add_cli = st.sidebar.checkbox("Add CLI runs", (DB_FOLDER / DB_NAME).exists())
@@ -73,14 +118,19 @@ def main(folder: Path):
             "Select a run", list(options.keys()), format_func=lambda x: options[x]
         )
     if not folder or (isinstance(folder, str) and folder == "none"):
-        st.text(
-            "Cannot find any folders with logs in the command line arguments.\nTry looking in default paths by checking 'Add Default paths' \nin the side bar or start the app with a folder containing log data using -f"
+        st.warning(
+            "Select a run in the sidebar. If the list is empty, check *Add Default paths* "
+            "to look in `~/negmas/logs`, or start the app on a folder with logs: "
+            "`scmlv show <folder>`.",
+            title="No run selected",
+            icon=":material/folder_open:",
         )
+        show_logging_help(expanded=True)
         return
     folder = Path(folder)
     if folder.name != VISDATA_FOLDER:
         folder = folder / VISDATA_FOLDER
-    if folder.exists():
+    if has_tables(folder):
         re_compile = st.sidebar.button("Recompile visualization data?")
         if re_compile:
             st.error(
@@ -89,7 +139,11 @@ def main(folder: Path):
             if st.button("Yes I'm OK with that"):
                 shutil.rmtree(folder)
 
-    if not folder.exists():
+    if not has_tables(folder):
+        diagnosis = diagnose(folder.parent)
+        if not diagnosis.usable:
+            show_no_data(diagnosis)
+            return
         try:
             do_compile = st.sidebar.button("Compile visualization data?")
             if do_compile:
@@ -101,8 +155,10 @@ def main(folder: Path):
                     )
                     st.write(f"\n### Traceback:\n```\n{traceback.format_exc()}```")
             else:
-                st.text(
-                    "Either press 'Compile visualization data' to view logs of this folder or choose another one."
+                st.info(
+                    "Press *Compile visualization data?* in the sidebar to view the logs "
+                    "of this folder, or choose another one.",
+                    icon=":material/info:",
                 )
                 return
         except:
@@ -115,13 +171,25 @@ def main(folder: Path):
         #     return
     if folder.name != VISDATA_FOLDER:
         folder = folder / VISDATA_FOLDER
-    if not folder.exists():
-        st.write("Cannot find visualization data")
+    if not has_tables(folder):
+        show_no_data(
+            diagnose(folder.parent),
+            title="Compiling produced no visualization data",
+        )
         return
     else:
         print(f"{folder} exists")
 
     st.write(f"## SCML Visualizer\n{str(folder.parent)}")
+    missing = missing_visdata_tables(folder)
+    if missing:
+        st.info(
+            "These logs were not found, so some figures will be empty:\n\n"
+            + "\n".join(f"- `{m}`: {SECTION_TABLES[m]}" for m in missing),
+            title="Some data was not logged",
+            icon=":material/info:",
+        )
+        show_logging_help(expanded=False)
 
     st.sidebar.markdown("## Data Selection")
     st.write(folder)

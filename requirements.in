@@ -1,4 +1,5 @@
 click
 streamlit
-negmas>=0.9.8
-scml>=0.5.6
+negmas>=0.18.0,<0.19
+scml>=0.9.0,<0.10
+scml-agents>=0.5.2
