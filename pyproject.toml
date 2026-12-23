@@ -29,7 +29,7 @@ dependencies = [
     "watchdog",
     "datasette-vega",
     "csvs-to-sqlite",
-    "negmas>=0.18.0,<0.19",
+    "negmas>=0.19.1",
     "scml>=0.9.0,<0.10",
 ]
 
